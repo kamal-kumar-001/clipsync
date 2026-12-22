@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 
 /**
@@ -155,6 +156,23 @@ class ClipWatch : AccessibilityService() {
      * power menu are things the user is in the middle of. We never read the
      * clipboard there and never touch them.
      */
+    /**
+     * A line per ignored system window, so that "we ignored the lock screen"
+     * can be shown from logcat next time instead of inferred from a missing
+     * overlay. Deduplicated per window so a stuck dialog cannot flood the log.
+     */
+    private var lastIgnoredSignature: String = ""
+    private var lastIgnoredAt: Long = 0L
+
+    private fun noteIgnored(pkg: String, cls: String, type: Int) {
+        val signature = pkg + "/" + cls + "#" + type
+        val now = System.currentTimeMillis()
+        if (signature == lastIgnoredSignature && now - lastIgnoredAt < 5_000) return
+        lastIgnoredSignature = signature
+        lastIgnoredAt = now
+        Log.i("clipsync", "ignored system window " + signature)
+    }
+
     private fun isSystemSurface(event: AccessibilityEvent): Boolean {
         val pkg = event.packageName?.toString() ?: return true
         val cls = event.className?.toString() ?: ""
@@ -170,13 +188,17 @@ class ClipWatch : AccessibilityService() {
         )
         if (pkg in blockedPackages) {
             // A clipboard preview is the single exception, and it names itself.
-            return !cls.contains("clipboard", true)
+            val blocked = !cls.contains("clipboard", true)
+            if (blocked) noteIgnored(pkg, cls, event.eventType)
+            return blocked
         }
         val blockedWords = listOf(
             "keyguard", "biometric", "fingerprint", "confirmdevicecredential",
             "lockscreen", "password", "pincode", "simlock", "usbdebugging"
         )
-        return blockedWords.any { cls.contains(it, true) }
+        val blocked = blockedWords.any { cls.contains(it, true) }
+        if (blocked) noteIgnored(pkg, cls, event.eventType)
+        return blocked
     }
 
     private fun copied() {
