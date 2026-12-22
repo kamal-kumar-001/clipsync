@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 
@@ -20,6 +22,8 @@ import android.view.accessibility.AccessibilityEvent
 class ClipWatch : AccessibilityService() {
 
     companion object {
+        private const val WATCHDOG_MS = 30_000L
+
         private val COPY_WORDS = listOf(
             "copy", "copied", "clipboard", "复制", "复制到剪贴板", "copiar", "copier", "kopieren"
         )
@@ -35,12 +39,33 @@ class ClipWatch : AccessibilityService() {
         }
     }
 
+    /**
+     * The watcher is the anchor. The system binds it and rebinds it after a
+     * kill, where nothing else in the app survives, so it starts the sync
+     * service on every bind and keeps checking that it is still there.
+     */
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!ClipSyncService.alive) {
+                ClipSyncService.note("sync service was gone, starting it")
+                ClipSyncService.ensureRunning(this@ClipWatch)
+            }
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         ClipSyncService.note("copy watcher on")
+        ClipSyncService.ensureRunning(this)
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, WATCHDOG_MS)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        handler.removeCallbacks(watchdog)
         ClipSyncService.note("copy watcher off")
         return super.onUnbind(intent)
     }

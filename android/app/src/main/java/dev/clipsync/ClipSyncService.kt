@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -67,6 +69,26 @@ class ClipSyncService : Service() {
         fun refreshPermissions(context: Context) {
             canReadLogs = context.checkSelfPermission(READ_LOGS) == PackageManager.PERMISSION_GRANTED
             canDrawOverlays = Settings.canDrawOverlays(context)
+        }
+
+        /** True while the service object exists, so the watcher can tell a kill from a quiet spell. */
+        @Volatile var alive: Boolean = false
+
+        /**
+         * Bring the service up from stored state, with no activity involved.
+         * The accessibility watcher calls this when it is bound and whenever
+         * it finds the service gone, which is the only way back after the app
+         * is swiped out of recents.
+         */
+        fun ensureRunning(context: Context) {
+            if (!hasKey(context)) return
+            val relay = context.getSharedPreferences("clipsync", Context.MODE_PRIVATE)
+                .getString("relay", DEFAULT_RELAY) ?: DEFAULT_RELAY
+            try {
+                start(context, "", "", relay)
+            } catch (e: Exception) {
+                lastEvent = "could not start the sync service: " + (e.message ?: "error")
+            }
         }
 
         fun start(context: Context, host: String, code: String, relay: String) {
@@ -151,8 +173,31 @@ class ClipSyncService : Service() {
         }
     }
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            main.post {
+                if (cloud == null) {
+                    val prefs = getSharedPreferences("clipsync", MODE_PRIVATE)
+                    startCloud(prefs.getString("relay", DEFAULT_RELAY) ?: DEFAULT_RELAY)
+                }
+                note("network back")
+            }
+        }
+    }
+
+    private fun watchNetwork() {
+        try {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            manager.registerDefaultNetworkCallback(networkCallback)
+        } catch (e: Exception) {
+            note("could not watch the network: " + (e.message ?: "error"))
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        alive = true
+        watchNetwork()
         clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.addPrimaryClipChangedListener(clipListener)
         createChannel()
@@ -189,6 +234,12 @@ class ClipSyncService : Service() {
     }
 
     override fun onDestroy() {
+        alive = false
+        try {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            manager.unregisterNetworkCallback(networkCallback)
+        } catch (e: Exception) {
+        }
         running = false
         isConnected = false
         isLan = false
@@ -205,6 +256,26 @@ class ClipSyncService : Service() {
         updateStatus("Stopped")
         live = null
         super.onDestroy()
+    }
+
+    /**
+     * A swipe out of recents takes the task away; the process may follow. Ask
+     * to start again at once, and let the accessibility watcher pick it up if
+     * this process is gone before that lands.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        note("task removed, restarting")
+        try {
+            ensureRunning(this)
+        } catch (e: Exception) {
+        }
+        main.postDelayed({
+            try {
+                ensureRunning(this)
+            } catch (e: Exception) {
+            }
+        }, 1500)
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
