@@ -78,15 +78,127 @@ after updating the app, turn it on again.
 
 ### Relay
 
-If you run your own, see `relay/README.md`. It is one Python file with no
-dependencies, and it needs to be reachable over HTTPS at a hostname you own.
+The two devices do not talk to each other. Each one talks to a relay over
+HTTPS, and the relay passes sealed clips between them. You can use the public
+one this project runs, or run your own. The section
+[How the connection works](#how-the-connection-works) walks through both, with
+the commands.
 
-## Pairing
+## Pairing, in short
 
 1. On the Mac: `python3 "$HOME/Library/Application Support/ClipSync/clipsync.py" --pair`
-   prints an eight-character code and waits.
-2. On the phone: open ClipSync, type the code, press Connect.
-3. Both sides say paired. Copy something.
+   prints eight characters and waits.
+2. On the phone: open ClipSync, type them, press Pair with Mac.
+3. The screen says Connected. Copy something on either device.
+
+## How the connection works
+
+Your Mac and your phone never connect to each other directly. Both open an
+outgoing HTTPS connection to a relay, and the relay hands sealed clips from one
+to the other. That is what makes it work on mobile data, behind a home router,
+or with the two devices on different networks.
+
+The relay is one Python file with no dependencies. It keeps, per room, the last
+ten sealed clips for twenty-four hours, in memory, and it cannot read any of
+them: the room is a hash of a key it never sees. Running one is therefore a
+small job, and you have two ways to do it.
+
+### Option 1: use the public relay
+
+The default is `https://clip.dmpilot.org`, the relay this project runs. Nothing
+to set up: `mac/install.sh` points the Mac at it, and the phone uses it unless
+you change it under Advanced. It is a small server with no promises, and it is
+fine for trying the app.
+
+### Option 2: run your own
+
+You need a machine that can run Python 3.9 or newer, a domain name, and a way
+to put HTTPS in front of a local port. The relay itself needs no account and no
+credentials; only the HTTPS part does.
+
+**1. Run the relay on the machine that will host it.**
+
+```sh
+mkdir -p ~/clipsync-relay && cd ~/clipsync-relay
+curl -O https://raw.githubusercontent.com/kamal-kumar-001/clipsync/main/relay/relay.py
+python3 relay.py 127.0.0.1 8090
+```
+
+It listens on localhost only, which is what you want: the proxy in front of it
+is the only thing exposed.
+
+**2. Put HTTPS in front of it.**
+
+With a Cloudflare Tunnel, which needs a free Cloudflare account and a domain on
+Cloudflare, and no inbound ports on your machine:
+
+```sh
+cloudflared tunnel login
+cloudflared tunnel create clipsync
+cloudflared tunnel route dns clipsync clip.example.com
+```
+
+Then `~/.cloudflared/config.yml`:
+
+```yaml
+tunnel: clipsync
+credentials-file: /home/you/.cloudflared/<tunnel-id>.json
+ingress:
+  - hostname: clip.example.com
+    service: http://127.0.0.1:8090
+  - service: http_status:404
+```
+
+and start it with `cloudflared tunnel run clipsync`, or install it as a service
+with `sudo cloudflared service install`.
+
+Any other reverse proxy works just as well, if you would rather not use
+Cloudflare. Caddy, for example, gets a certificate for you:
+
+```sh
+caddy reverse-proxy --from clip.example.com --to 127.0.0.1:8090
+```
+
+**3. Keep it running.** On a machine with systemd, the unit in
+`relay/README.md` starts the relay at boot and restarts it if it dies:
+
+```sh
+systemctl --user enable --now clipsync-relay
+loginctl enable-linger "$USER"
+```
+
+**4. Point your devices at it.**
+
+On the Mac:
+
+```sh
+python3 "$HOME/Library/Application Support/ClipSync/clipsync.py" \
+  --set-relay https://clip.example.com
+```
+
+On the phone: open ClipSync, Advanced, Relay, and type the same address. It is
+saved, and the screen goes back to the one status line.
+
+### Pairing, once
+
+On the Mac:
+
+```sh
+python3 "$HOME/Library/Application Support/ClipSync/clipsync.py" --pair
+```
+
+It prints eight characters and waits. Type them on the phone and press Pair
+with Mac. That is the only pairing you ever do: the Mac invents a 32-byte key,
+seals it under a key derived from those eight characters, and the phone claims
+it. The characters are never the key and are single-use.
+
+### If you would rather not use a relay at all
+
+Then this version is not for you yet, and it is better to say so than to
+promise something the code does not do. The Mac daemon can serve a direct
+encrypted connection on your local network, and the daemon side of that is
+built, but the phone's pairing screen only pairs through a relay, so on a fresh
+install a relay is required.
 
 ## Limits, plainly
 
