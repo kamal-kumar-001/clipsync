@@ -1,0 +1,18 @@
+# Build output
+build/
+.gradle/
+local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Local data
+*.log

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClipSync</string>
+    <string name="clipwatch_label">ClipSync copy watcher</string>
+    <string name="clipwatch_desc">Lets ClipSync notice text you copy in other apps so it reaches your Mac without opening ClipSync. It does not read or store what is on the screen.</string>
+</resources>

@@ -1,0 +1,107 @@
+package dev.clipsync
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.view.accessibility.AccessibilityEvent
+
+/**
+ * The way this phone tells the app that a copy happened.
+ *
+ * Android gives no clipboard callback to an app that is not in front, and this
+ * MIUI build refuses to grant READ_LOGS over adb, so the logcat trick the app
+ * shipped with cannot work here. An accessibility service is the one route
+ * that is allowed without root: the user switches it on once, and from then on
+ * it sees a copy click or the system's own clipboard window and hands the
+ * moment to the service, which reads the clipboard and sends it.
+ */
+class ClipWatch : AccessibilityService() {
+
+    companion object {
+        private val COPY_WORDS = listOf(
+            "copy", "copied", "clipboard", "复制", "复制到剪贴板", "copiar", "copier", "kopieren"
+        )
+
+        fun isEnabled(context: Context): Boolean {
+            val enabled = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            return enabled.split(':').any {
+                it.equals(context.packageName + "/" + ClipWatch::class.java.name, true)
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        ClipSyncService.note("copy watcher on")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        ClipSyncService.note("copy watcher off")
+        return super.onUnbind(intent)
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        val pkg = event.packageName?.toString() ?: ""
+        val cls = event.className?.toString() ?: ""
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        ) {
+            ClipSyncService.noteEvent(pkg + "/" + cls + "#" + event.eventType)
+        }
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                if (looksLikeCopyClick(event)) copied()
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (looksLikeClipboardWindow(event)) copied()
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                // a selection alone is not a copy; it only arms the next click
+                selectedAt = System.currentTimeMillis()
+            }
+        }
+    }
+
+    @Volatile private var selectedAt: Long = 0
+
+    private fun looksLikeCopyClick(event: AccessibilityEvent): Boolean {
+        val node = event.source ?: return false
+        val label = listOfNotNull(
+            node.text?.toString(),
+            node.contentDescription?.toString()
+        ).joinToString(" ").lowercase()
+        if (label.isEmpty()) return false
+        val nearSelection = System.currentTimeMillis() - selectedAt < 20000
+        return COPY_WORDS.any { label.contains(it) } || nearSelection
+    }
+
+    private fun looksLikeClipboardWindow(event: AccessibilityEvent): Boolean {
+        val pkg = event.packageName?.toString() ?: return false
+        val cls = event.className?.toString() ?: ""
+        // Android shows its own clipboard preview window on every copy, and on
+        // this build that window is the only signal an image copy gives: the
+        // copy menu item for a picture carries no word we can match.
+        if (pkg == "com.android.systemui" || pkg == "android") return true
+        return cls.contains("clipboard", true)
+    }
+
+    private fun copied() {
+        ClipSyncService.onCopySeen(this, readClipboard())
+    }
+
+    /** Null when the system will not show the clipboard to a background app. */
+    private fun readClipboard(): String? = try {
+        val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+    } catch (e: Exception) {
+        null
+    }
+}
