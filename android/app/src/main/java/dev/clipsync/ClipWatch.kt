@@ -118,6 +118,7 @@ class ClipWatch : AccessibilityService() {
     @Volatile private var selectedAt: Long = 0
 
     private fun looksLikeCopyClick(event: AccessibilityEvent): Boolean {
+        if (isSystemSurface(event)) return false
         val node = event.source ?: return false
         val label = listOfNotNull(
             node.text?.toString(),
@@ -128,14 +129,54 @@ class ClipWatch : AccessibilityService() {
         return COPY_WORDS.any { label.contains(it) } || nearSelection
     }
 
+    /**
+     * The one place that decides whether a window change could be a copy.
+     *
+     * It used to answer yes for anything from "android" or SystemUI, which is
+     * how it answered yes to the app-lock fingerprint prompt and locked the
+     * phone out of every locked app. A system window is now only ever a copy
+     * when its own class name says clipboard; the lock, keyguard, biometric
+     * and security surfaces are excluded outright, and anything unknown in a
+     * system package means do nothing.
+     */
     private fun looksLikeClipboardWindow(event: AccessibilityEvent): Boolean {
         val pkg = event.packageName?.toString() ?: return false
         val cls = event.className?.toString() ?: ""
-        // Android shows its own clipboard preview window on every copy, and on
-        // this build that window is the only signal an image copy gives: the
-        // copy menu item for a picture carries no word we can match.
-        if (pkg == "com.android.systemui" || pkg == "android") return true
+        if (isSystemSurface(event)) return false
+        if (pkg == "com.android.systemui" || pkg == "android") {
+            // The system's clipboard preview is the only system window we act on.
+            return cls.contains("clipboard", true)
+        }
         return cls.contains("clipboard", true)
+    }
+
+    /**
+     * Lock screen, keyguard, biometric prompts, the security centre and the
+     * power menu are things the user is in the middle of. We never read the
+     * clipboard there and never touch them.
+     */
+    private fun isSystemSurface(event: AccessibilityEvent): Boolean {
+        val pkg = event.packageName?.toString() ?: return true
+        val cls = event.className?.toString() ?: ""
+        val blockedPackages = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.keyguard",
+            "com.miui.securitycenter",
+            "com.miui.aod",
+            "com.miui.systemui",
+            "com.android.settings",
+            "com.google.android.permissioncontroller"
+        )
+        if (pkg in blockedPackages) {
+            // A clipboard preview is the single exception, and it names itself.
+            return !cls.contains("clipboard", true)
+        }
+        val blockedWords = listOf(
+            "keyguard", "biometric", "fingerprint", "confirmdevicecredential",
+            "lockscreen", "password", "pincode", "simlock", "usbdebugging"
+        )
+        return blockedWords.any { cls.contains(it, true) }
     }
 
     private fun copied() {

@@ -175,12 +175,10 @@ class ClipSyncService : Service() {
     @Volatile private var lastAppliedText: String? = null
     @Volatile private var lastSentImage: String? = null
     @Volatile private var output: DataOutputStream? = null
-    @Volatile private var lastFocusAt: Long = 0
 
     private lateinit var clipboard: ClipboardManager
     private var worker: Thread? = null
     private var logcatThread: Thread? = null
-    private var focusView: View? = null
     private var cloud: CloudLink? = null
     private val queue = ArrayDeque<String>()
 
@@ -272,7 +270,6 @@ class ClipSyncService : Service() {
         worker = null
         logcatThread?.interrupt()
         logcatThread = null
-        hideFocusWindow()
         updateStatus("Stopped")
         live = null
         super.onDestroy()
@@ -405,68 +402,21 @@ class ClipSyncService : Service() {
         lastEvent = "watching for background copies"
     }
 
+    /**
+     * A copy we could not read.
+     *
+     * This used to raise a 1x1 focusable overlay to read the clipboard. That
+     * window took focus away from whatever the user was doing, and on this
+     * phone it took focus away from the app-lock fingerprint prompt, which
+     * then re-presented itself, which fired another window event, which raised
+     * the overlay again: a loop that locked him out of every app he had
+     * locked. Losing one clip is always better than that, so there is no
+     * overlay any more. If the clipboard cannot be read in the background, the
+     * copy is skipped and the reason is recorded.
+     */
     private fun onBackgroundCopy() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastFocusAt < 700) return
-        lastFocusAt = now
-        if (!Settings.canDrawOverlays(this)) {
-            lastEvent = "copy seen, but \"Display over other apps\" is off"
-            pushStatus()
-            return
-        }
-        main.post { grabFocusAndRead() }
-    }
-
-    private fun grabFocusAndRead() {
-        if (focusView != null) return
-        try {
-            val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val view = View(this)
-            val type = if (Build.VERSION.SDK_INT >= 26) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-            val params = WindowManager.LayoutParams(
-                1, 1, type,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            )
-            params.gravity = Gravity.TOP or Gravity.START
-            manager.addView(view, params)
-            focusView = view
-            lastEvent = "reading after a background copy"
-            pushStatus()
-        } catch (e: Exception) {
-            lastEvent = "could not raise the focus window: " + (e.message ?: "unknown")
-            pushStatus()
-            hideFocusWindow()
-            return
-        }
-
-        for (delay in longArrayOf(120, 260, 420)) {
-            main.postDelayed({
-                if (focusView == null) return@postDelayed
-                val before = lastSentText
-                flushCurrentClipboard()
-                if (lastSentText != before) hideFocusWindow()
-            }, delay)
-        }
-        main.postDelayed({ hideFocusWindow() }, 620)
-    }
-
-    private fun hideFocusWindow() {
-        val view = focusView ?: return
-        focusView = null
-        try {
-            val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            manager.removeView(view)
-        } catch (e: Exception) {
-            // already removed
-        }
+        lastEvent = "copy seen, but the clipboard could not be read in the background"
+        pushStatus()
     }
 
     // --- LAN --------------------------------------------------------------
@@ -731,11 +681,8 @@ class ClipSyncService : Service() {
             deliver(JSONObject().put("kind", "text").put("text", text))
             return
         }
-        if (!Settings.canDrawOverlays(this)) {
-            note("copy seen, but \"Display over other apps\" is off")
-            return
-        }
-        grabFocusAndRead()
+        lastEvent = "copy seen, but the clipboard could not be read in the background"
+        pushStatus()
     }
 
     private fun applyRemote(payload: JSONObject) {
