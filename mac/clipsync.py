@@ -50,6 +50,7 @@ MAX_FRAME = 2 * 1024 * 1024
 DEFAULT_PORT = 47823
 HISTORY_LIMIT = 10
 MAX_CLIP_BYTES = 1000000
+SETTLE_SECONDS = 6.0
 QUEUE_LIMIT = 20
 QUEUE_TTL = 24 * 3600
 
@@ -380,12 +381,47 @@ class State(object):
         self.conn = None
         self.last_from_remote = None
         self.last_sent = None
+        self.since = 0
+        self.image_applied_at = 0.0
         self.queue = collections.deque(maxlen=QUEUE_LIMIT)
         self.history = []
         self.history_path = history_path
+        self.sync_path = os.path.join(os.path.dirname(history_path) or ".",
+                                      "sync-state.json")
         self.cloud = None
         self.lan_online = False
         self.load_history()
+        self.load_sync_state()
+
+    # -- what survives a restart
+    def load_sync_state(self):
+        """The clipboard and the relay both outlive this process. Remembering
+        what we last saw on either side is what stops a restart from putting
+        the clipboard back on the wire or replaying the room's last ten clips
+        over the top of it."""
+        try:
+            with open(self.sync_path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except Exception:
+            return
+        self.last_from_remote = saved.get("last_from_remote") or None
+        self.last_sent = saved.get("last_sent") or None
+        try:
+            self.since = int(saved.get("since") or 0)
+        except Exception:
+            self.since = 0
+
+    def save_sync_state(self):
+        saved = {"last_from_remote": self.last_from_remote,
+                 "last_sent": self.last_sent,
+                 "since": self.since}
+        try:
+            temporary = self.sync_path + ".tmp"
+            with open(temporary, "w", encoding="utf-8") as fh:
+                json.dump(saved, fh)
+            os.replace(temporary, self.sync_path)
+        except Exception as exc:
+            log("could not save sync state: %s" % exc)
 
     # -- history
     def load_history(self):
@@ -444,11 +480,13 @@ class State(object):
         # Claim the signature before the send: the relay can hand our own clip
         # back before the send call returns, and that copy must not be applied.
         self.last_sent = signature
+        self.save_sync_state()
         if self.send_lan(frame):
             return "lan"
         if self.cloud is not None and self.cloud.send(payload):
             return "cloud"
         self.last_sent = None
+        self.save_sync_state()
         self.queue.append({"ts": time.time(), "payload": payload})
         return "queued"
 
@@ -483,6 +521,7 @@ class State(object):
         if signature == self.last_from_remote:
             return False
         self.last_from_remote = signature
+        self.save_sync_state()
         if payload.get("kind") == "image":
             try:
                 data = base64.b64decode(payload.get("data", ""))
@@ -490,15 +529,31 @@ class State(object):
                 self.remember(payload, "phone")
                 log("image from %s: %d KB" % (origin, len(data) // 1024))
                 # The pasteboard re-encodes what it is given, so the bytes that
-                # come back are not the bytes that arrived. Read it once, after
-                # the write has landed, and treat that as what not to send.
-                time.sleep(0.5)
-                try:
-                    back = clip.read_image()
-                except Exception:
-                    back = None
-                if back:
-                    self.last_from_remote = "image:" + hashlib.sha256(back).hexdigest()[:16]
+                # come back are not the bytes that arrived, and the re-encode
+                # does not finish at a fixed moment. Read until two reads in a
+                # row agree, and treat that as what not to send. The window also
+                # tells the poll loop to adopt, rather than upload, an image it
+                # sees change while this is settling.
+                self.image_applied_at = time.time()
+                previous = None
+                stable = None
+                deadline = time.time() + 4.0
+                while time.time() < deadline:
+                    time.sleep(0.4)
+                    try:
+                        back = clip.read_image()
+                    except Exception:
+                        back = None
+                    if not back:
+                        continue
+                    current = hashlib.sha256(back).hexdigest()[:16]
+                    if current == previous:
+                        stable = current
+                        break
+                    previous = current
+                if stable:
+                    self.last_from_remote = "image:" + stable
+                self.save_sync_state()
                 return True
             except Exception as exc:
                 log("could not set the image: %s" % exc)
@@ -533,7 +588,7 @@ class CloudClient(object):
         # Optimistic: the first long-poll can take twenty seconds to answer, and
         # sends must work before that. A failure flips this to False at once.
         self.online = True
-        self.since = 0
+        self.since = state.since
         self.sent_seqs = collections.deque(maxlen=200)
         self.seen_nonces = collections.deque(maxlen=500)
         self.resync = False
@@ -560,12 +615,16 @@ class CloudClient(object):
                     # The relay may have restarted and lost its counter, so ask
                     # for the whole buffer and drop what we have already seen.
                     self.since = 0
+                    self.state.since = 0
+                    self.state.save_sync_state()
                     self.resync = False
                 self.online = True
                 self.state.flush_queue()
                 for message in body.get("messages", []):
                     seq = int(message.get("seq", 0))
                     self.since = max(self.since, seq)
+                    self.state.since = self.since
+                    self.state.save_sync_state()
                     if seq in self.sent_seqs:
                         continue  # our own clip, coming back from the mailbox
                     nonce = message.get("n")
@@ -649,7 +708,16 @@ def poll_loop(clip, state, stop, interval):
                 signature = payload_signature(payload)
         if payload is not None and signature != last_seen:
             last_seen = signature
-            if signature != state.last_from_remote:
+            if (signature != state.last_from_remote
+                    and signature.startswith("image:")
+                    and state.image_applied_at
+                    and time.time() - state.image_applied_at < SETTLE_SECONDS):
+                # An image we just put on the clipboard, seen in a shape the
+                # pasteboard had not settled on when we last looked. Adopt it
+                # instead of sending it back to the phone.
+                state.last_from_remote = signature
+                state.save_sync_state()
+            elif signature != state.last_from_remote:
                 where = state.deliver(payload)
                 if where != "queued":
                     state.remember(payload, "mac")
