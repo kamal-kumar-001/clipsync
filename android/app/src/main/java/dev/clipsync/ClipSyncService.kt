@@ -59,6 +59,8 @@ class ClipSyncService : Service() {
 
         @Volatile var status: String = "Idle"
         @Volatile var isConnected: Boolean = false
+        /** When the relay last answered. The screen reads this, not a memory of it. */
+        @Volatile var lastCloudOkAt: Long = 0
         @Volatile var isLan: Boolean = false
         @Volatile var isCloud: Boolean = false
         @Volatile var queued: Int = 0
@@ -143,6 +145,19 @@ class ClipSyncService : Service() {
             service.main.post { service.handleCopy(text) }
         }
 
+        /**
+         * What the screen should say, worked out from what is true now: the
+         * relay answered within the last few seconds, or a LAN socket is up.
+         * Nothing here is remembered from an earlier process.
+         */
+        fun liveState(context: Context): String {
+            if (!hasKey(context)) return "unpaired"
+            if (!alive) return "stopped"
+            if (isLan) return "connected"
+            if (isCloud && SystemClock.elapsedRealtime() - lastCloudOkAt < 25_000) return "connected"
+            return "reconnecting"
+        }
+
         fun flush(context: Context) {
             val intent = Intent(context, ClipSyncService::class.java)
             intent.action = ACTION_FLUSH
@@ -198,6 +213,7 @@ class ClipSyncService : Service() {
         super.onCreate()
         alive = true
         watchNetwork()
+        ClipSyncJobService.schedule(this)
         clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.addPrimaryClipChangedListener(clipListener)
         createChannel()
@@ -208,6 +224,7 @@ class ClipSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat()
+        flushPendingCopy()
         if (intent?.action == ACTION_FLUSH) {
             flushCurrentClipboard()
             return START_STICKY
@@ -325,6 +342,8 @@ class ClipSyncService : Service() {
             onClip = { text -> applyRemote(text) },
             onOnline = { online ->
                 isCloud = online
+                isConnected = online || isLan
+                if (online) lastCloudOkAt = SystemClock.elapsedRealtime()
                 refreshConnectionState()
                 if (online) flushQueue()
             },
@@ -627,6 +646,22 @@ class ClipSyncService : Service() {
             else -> "offline"
         }
         updateStatus(if (queue.isEmpty()) "Connected over $where" else "Connected over $where, ${queue.size} queued")
+    }
+
+    /**
+     * The watcher saw a copy while this service was down and left a mark. Read
+     * the clipboard once now that we are up, so that copy is not lost.
+     */
+    private fun flushPendingCopy() {
+        val prefs = getSharedPreferences("clipsync", MODE_PRIVATE)
+        if (!prefs.getBoolean("pendingRead", false)) return
+        prefs.edit().putBoolean("pendingRead", false).apply()
+        main.postDelayed({
+            try {
+                flushCurrentClipboard()
+            } catch (e: Exception) {
+            }
+        }, 800)
     }
 
     private fun flushCurrentClipboard() {

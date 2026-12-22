@@ -48,9 +48,12 @@ class ClipWatch : AccessibilityService() {
 
     private val watchdog = object : Runnable {
         override fun run() {
-            if (!ClipSyncService.alive) {
-                ClipSyncService.note("sync service was gone, starting it")
-                ClipSyncService.ensureRunning(this@ClipWatch)
+            try {
+                if (!ClipSyncService.alive) {
+                    ClipSyncService.note("sync service was gone, starting it")
+                    ClipSyncService.ensureRunning(this@ClipWatch)
+                }
+            } catch (e: Exception) {
             }
             handler.postDelayed(this, WATCHDOG_MS)
         }
@@ -58,8 +61,15 @@ class ClipWatch : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        ClipSyncService.note("copy watcher on")
-        ClipSyncService.ensureRunning(this)
+        // Nothing in here may throw: an exception that escapes this callback
+        // kills the process and Android records the watcher as crashed, after
+        // which it is not rebound until the app is opened again.
+        try {
+            ClipSyncService.note("copy watcher on")
+            ClipSyncService.ensureRunning(this)
+            ClipSyncJobService.schedule(this)
+        } catch (e: Exception) {
+        }
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, WATCHDOG_MS)
     }
@@ -119,7 +129,22 @@ class ClipWatch : AccessibilityService() {
     }
 
     private fun copied() {
-        ClipSyncService.onCopySeen(this, readClipboard())
+        try {
+            copySeen()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun copySeen() {
+        val text = readClipboard()
+        if (!ClipSyncService.alive) {
+            // The service is not up, so this copy would be dropped while it
+            // starts. Leave a mark and let the service read the clipboard once
+            // it is running, so a swipe costs nothing.
+            getSharedPreferences("clipsync", Context.MODE_PRIVATE).edit()
+                .putBoolean("pendingRead", true).apply()
+        }
+        ClipSyncService.onCopySeen(this, text)
     }
 
     /** Null when the system will not show the clipboard to a background app. */

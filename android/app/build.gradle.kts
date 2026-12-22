@@ -11,8 +11,8 @@ android {
         applicationId = "dev.clipsync"
         minSdk = 28
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.8"
+        versionCode = 19
+        versionName = "1.15"
     }
 
     buildTypes {

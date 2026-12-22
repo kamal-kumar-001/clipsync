@@ -7,11 +7,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -23,16 +27,36 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * One screen, and it answers one question: is this working right now.
+ *
+ * Nothing technical is on it. The relay address, the last internal event and
+ * the disconnect action live behind Advanced, for whoever needs them, and are
+ * out of the way for everyone else.
+ */
 class MainActivity : Activity() {
 
+    private lateinit var statusDot: TextView
+    private lateinit var statusTitle: TextView
+    private lateinit var statusLine: TextView
+    private lateinit var pairBox: LinearLayout
     private lateinit var codeField: EditText
-    private lateinit var relayField: EditText
-    private lateinit var statusView: TextView
-    private lateinit var backgroundView: TextView
-    private lateinit var overlayView: TextView
-    private lateinit var accessView: TextView
-    private lateinit var eventView: TextView
+    private lateinit var pairedBox: LinearLayout
+    private lateinit var watchChip: TextView
+    private lateinit var overlayChip: TextView
+    private lateinit var watchRow: LinearLayout
+    private lateinit var overlayRow: LinearLayout
     private lateinit var historyBox: LinearLayout
+    private lateinit var advancedBox: LinearLayout
+    private lateinit var relayField: EditText
+    private lateinit var eventView: TextView
+
+    private val ink = Color.parseColor("#111318")
+    private val muted = Color.parseColor("#6B7280")
+    private val line = Color.parseColor("#E5E7EB")
+    private val good = Color.parseColor("#137333")
+    private val warn = Color.parseColor("#B45309")
+    private val card = Color.parseColor("#F6F7F9")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,108 +64,156 @@ class MainActivity : Activity() {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(48, 72, 48, 48)
+        root.setBackgroundColor(Color.WHITE)
+        root.setPadding(dp(24), dp(40), dp(24), dp(32))
 
         val scroll = ScrollView(this)
+        scroll.setBackgroundColor(Color.WHITE)
         scroll.addView(root)
         setContentView(scroll)
 
-        val title = TextView(this)
-        title.text = "ClipSync"
-        title.textSize = 26f
-        title.setTypeface(null, Typeface.BOLD)
-        root.addView(title)
+        val wordmark = TextView(this)
+        wordmark.text = "ClipSync"
+        wordmark.textSize = 15f
+        wordmark.setTextColor(muted)
+        wordmark.letterSpacing = 0.08f
+        root.addView(wordmark)
 
-        statusView = TextView(this)
-        statusView.text = ClipSyncService.status
-        statusView.textSize = 15f
-        statusView.setPadding(0, 12, 0, 12)
-        root.addView(statusView)
+        val statusRow = LinearLayout(this)
+        statusRow.orientation = LinearLayout.HORIZONTAL
+        statusRow.gravity = Gravity.CENTER_VERTICAL
+        statusRow.setPadding(0, dp(18), 0, 0)
+        statusDot = TextView(this)
+        statusDot.text = "●"
+        statusDot.textSize = 18f
+        statusDot.setPadding(0, 0, dp(10), 0)
+        statusRow.addView(statusDot)
+        statusTitle = TextView(this)
+        statusTitle.textSize = 28f
+        statusTitle.setTypeface(null, Typeface.BOLD)
+        statusTitle.setTextColor(ink)
+        statusRow.addView(statusTitle)
+        root.addView(statusRow)
 
-        root.addView(label("Pairing code"))
+        statusLine = TextView(this)
+        statusLine.textSize = 15f
+        statusLine.setTextColor(muted)
+        statusLine.setPadding(0, dp(6), 0, dp(4))
+        root.addView(statusLine)
+
+        pairBox = LinearLayout(this)
+        pairBox.orientation = LinearLayout.VERTICAL
+        pairBox.setPadding(0, dp(22), 0, 0)
+        val pairLabel = TextView(this)
+        pairLabel.text = "Code from your Mac"
+        pairLabel.textSize = 13f
+        pairLabel.setTextColor(muted)
+        pairBox.addView(pairLabel)
         codeField = EditText(this)
-        codeField.hint = "the code shown on the Mac"
+        codeField.hint = "8 characters"
+        codeField.textSize = 22f
+        codeField.setTypeface(Typeface.MONOSPACE)
+        codeField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         codeField.setText(prefs.getString("code", ""))
-        root.addView(codeField)
+        codeField.setPadding(0, dp(10), 0, dp(10))
+        pairBox.addView(codeField)
+        val pairButton = Button(this)
+        pairButton.text = "Pair with Mac"
+        pairButton.setBackgroundColor(ink)
+        pairButton.setTextColor(Color.WHITE)
+        pairButton.setOnClickListener { connectNow() }
+        pairBox.addView(pairButton)
+        root.addView(pairBox)
 
-        root.addView(label("Relay"))
-        relayField = EditText(this)
-        relayField.hint = ClipSyncService.DEFAULT_RELAY
-        relayField.setText(prefs.getString("relay", ClipSyncService.DEFAULT_RELAY))
-        root.addView(relayField)
+        pairedBox = LinearLayout(this)
+        pairedBox.orientation = LinearLayout.VERTICAL
+        root.addView(pairedBox)
 
-        val connect = Button(this)
-        connect.text = "Connect"
-        connect.setOnClickListener { connectNow() }
-        root.addView(connect)
+        val setupHeading = TextView(this)
+        setupHeading.text = "In the background"
+        setupHeading.textSize = 13f
+        setupHeading.setTextColor(muted)
+        setupHeading.letterSpacing = 0.06f
+        setupHeading.setPadding(0, dp(30), 0, dp(10))
+        root.addView(setupHeading)
 
-        val disconnect = Button(this)
-        disconnect.text = "Disconnect"
-        disconnect.setOnClickListener {
-            stopService(Intent(this, ClipSyncService::class.java))
-            statusView.text = "Disconnected"
-        }
-        root.addView(disconnect)
-
-        val heading = TextView(this)
-        heading.text = "Background sending"
-        heading.textSize = 18f
-        heading.setTypeface(null, Typeface.BOLD)
-        heading.setPadding(0, 36, 0, 8)
-        root.addView(heading)
-
-        backgroundView = TextView(this)
-        backgroundView.textSize = 14f
-        root.addView(backgroundView)
-
-        accessView = TextView(this)
-        accessView.textSize = 14f
-        root.addView(accessView)
-
-        val accessButton = Button(this)
-        accessButton.text = "Allow copy watching"
-        accessButton.setOnClickListener {
+        watchRow = row("Copy watching", "Sees a copy made in any app")
+        watchChip = watchRow.getChildAt(1) as TextView
+        watchRow.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        root.addView(accessButton)
+        root.addView(watchRow)
 
-        overlayView = TextView(this)
-        overlayView.textSize = 14f
-        overlayView.setPadding(0, 8, 0, 8)
-        root.addView(overlayView)
-
-        val overlayButton = Button(this)
-        overlayButton.text = "Allow display over other apps"
-        overlayButton.setOnClickListener {
+        overlayRow = row("Display over other apps", "Reads the clipboard the moment you copy")
+        overlayChip = overlayRow.getChildAt(1) as TextView
+        overlayRow.setOnClickListener {
             startActivity(
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             )
         }
-        root.addView(overlayButton)
-
-        eventView = TextView(this)
-        eventView.textSize = 13f
-        eventView.setPadding(0, 16, 0, 0)
-        root.addView(eventView)
+        root.addView(overlayRow)
 
         val historyHeading = TextView(this)
         historyHeading.text = "Recent clips"
-        historyHeading.textSize = 18f
-        historyHeading.setTypeface(null, Typeface.BOLD)
-        historyHeading.setPadding(0, 36, 0, 8)
+        historyHeading.textSize = 13f
+        historyHeading.setTextColor(muted)
+        historyHeading.letterSpacing = 0.06f
+        historyHeading.setPadding(0, dp(32), 0, dp(10))
         root.addView(historyHeading)
 
         historyBox = LinearLayout(this)
         historyBox.orientation = LinearLayout.VERTICAL
-        root.addView(
-            historyBox,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
+        root.addView(historyBox)
+
+        val advancedToggle = TextView(this)
+        advancedToggle.text = "Advanced"
+        advancedToggle.textSize = 13f
+        advancedToggle.setTextColor(muted)
+        advancedToggle.setPadding(0, dp(36), 0, 0)
+        root.addView(advancedToggle)
+
+        advancedBox = LinearLayout(this)
+        advancedBox.orientation = LinearLayout.VERTICAL
+        advancedBox.visibility = LinearLayout.GONE
+        advancedToggle.setOnClickListener {
+            advancedBox.visibility =
+                if (advancedBox.visibility == LinearLayout.VISIBLE) LinearLayout.GONE
+                else LinearLayout.VISIBLE
+        }
+
+        val relayLabel = TextView(this)
+        relayLabel.text = "Relay"
+        relayLabel.textSize = 13f
+        relayLabel.setTextColor(muted)
+        relayLabel.setPadding(0, dp(14), 0, 0)
+        advancedBox.addView(relayLabel)
+        relayField = EditText(this)
+        relayField.setText(prefs.getString("relay", ClipSyncService.DEFAULT_RELAY))
+        relayField.textSize = 14f
+        advancedBox.addView(relayField)
+
+        val disconnect = TextView(this)
+        disconnect.text = "Stop syncing"
+        disconnect.textSize = 14f
+        disconnect.setTextColor(warn)
+        disconnect.setPadding(0, dp(18), 0, 0)
+        disconnect.setOnClickListener {
+            stopService(Intent(this, ClipSyncService::class.java))
+            refresh()
+        }
+        advancedBox.addView(disconnect)
+
+        eventView = TextView(this)
+        eventView.textSize = 12f
+        eventView.setTextColor(muted)
+        eventView.setPadding(0, dp(14), 0, 0)
+        advancedBox.addView(eventView)
+        root.addView(advancedBox)
 
         askForNotifications()
 
-        // adb can launch this activity with a code, which is how the pairing
-        // proof is driven from the Mac without typing on the phone:
+        // adb can launch this activity with a code, which is how pairing is
+        // driven from the Mac without typing on the phone:
         //   am start -n dev.clipsync/.MainActivity -e pair_code ABCD2345
         val pushed = intent?.getStringExtra("pair_code").orEmpty()
         if (pushed.isNotEmpty()) {
@@ -150,13 +222,52 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun label(text: String): TextView {
+    // --- layout helpers ---------------------------------------------------
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun rounded(fill: Int, radius: Int): GradientDrawable {
+        val shape = GradientDrawable()
+        shape.setColor(fill)
+        shape.cornerRadius = dp(radius).toFloat()
+        return shape
+    }
+
+    private fun chip(): TextView {
         val view = TextView(this)
-        view.text = text
-        view.textSize = 14f
-        view.setPadding(0, 20, 0, 4)
+        view.textSize = 13f
+        view.setPadding(dp(12), dp(6), dp(12), dp(6))
         return view
     }
+
+    private fun row(title: String, subtitle: String): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, dp(14), 0, dp(14))
+
+        val texts = LinearLayout(this)
+        texts.orientation = LinearLayout.VERTICAL
+        val name = TextView(this)
+        name.text = title
+        name.textSize = 16f
+        name.setTextColor(ink)
+        texts.addView(name)
+        val under = TextView(this)
+        under.text = subtitle
+        under.textSize = 13f
+        under.setTextColor(muted)
+        under.setPadding(0, dp(2), 0, 0)
+        texts.addView(under)
+        row.addView(
+            texts,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        row.addView(chip())
+        return row
+    }
+
+    // --- state ------------------------------------------------------------
 
     override fun onResume() {
         super.onResume()
@@ -166,29 +277,66 @@ class MainActivity : Activity() {
         if (ClipSyncService.hasKey(this) && !ClipSyncService.isConnected) {
             ClipSyncService.start(this, "", "", relay)
         }
-        statusView.text = ClipSyncService.status
-        showPermissions()
-        showHistory()
+        refresh()
+        handler.removeCallbacks(ticker)
+        handler.postDelayed(ticker, 2000)
         if (ClipSyncService.isConnected) ClipSyncService.flush(this)
     }
 
-    private fun showPermissions() {
-        backgroundView.text = if (ClipSyncService.canReadLogs) {
-            "Background reading: granted. Copies made in other apps are sent without opening this app."
-        } else {
-            "Background reading: not granted. Copies only send while this app is open. The one-time setup in the README turns this on."
+    override fun onPause() {
+        handler.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 2000)
         }
-        accessView.text = if (ClipWatch.isEnabled(this)) {
-            "Copy watching: on. Copies made in other apps are sent without opening ClipSync."
-        } else {
-            "Copy watching: off. Turn on ClipSync copy watcher in Settings, Accessibility, and copies made in other apps are sent without opening ClipSync."
+    }
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun refresh() {
+        val paired = ClipSyncService.hasKey(this)
+
+        pairBox.visibility = if (paired) LinearLayout.GONE else LinearLayout.VISIBLE
+        pairedBox.visibility = LinearLayout.GONE
+
+        when (ClipSyncService.liveState(this)) {
+            "unpaired" -> {
+                statusDot.setTextColor(Color.parseColor("#9CA3AF"))
+                statusTitle.text = "Not paired yet"
+                statusLine.text = "Open ClipSync on your Mac, run the pair command it prints, and type the code below."
+            }
+            "connected" -> {
+                statusDot.setTextColor(good)
+                statusTitle.text = "Connected"
+                statusLine.text = "Copy on either device. It arrives on the other one."
+            }
+            "reconnecting" -> {
+                statusDot.setTextColor(warn)
+                statusTitle.text = "Reconnecting"
+                statusLine.text = "The Mac is not answering yet. This keeps trying on its own."
+            }
+            else -> {
+                statusDot.setTextColor(Color.parseColor("#9CA3AF"))
+                statusTitle.text = "Not running"
+                statusLine.text = "The background service is starting again."
+            }
         }
-        overlayView.text = if (ClipSyncService.canDrawOverlays) {
-            "Display over other apps: on."
-        } else {
-            "Display over other apps: off. Needed to read the clipboard right after a copy made in another app."
-        }
-        eventView.text = "Last event: " + ClipSyncService.lastEvent
+
+        val watching = ClipWatch.isEnabled(this)
+        watchChip.text = if (watching) "On" else "Turn on"
+        watchChip.setTextColor(if (watching) good else Color.WHITE)
+        watchChip.background = rounded(if (watching) Color.parseColor("#E8F3EC") else ink, 20)
+
+        val overlaying = ClipSyncService.canDrawOverlays
+        overlayChip.text = if (overlaying) "On" else "Turn on"
+        overlayChip.setTextColor(if (overlaying) good else Color.WHITE)
+        overlayChip.background = rounded(if (overlaying) Color.parseColor("#E8F3EC") else ink, 20)
+
+        eventView.text = ClipSyncService.lastEvent
+        showHistory()
     }
 
     private fun showHistory() {
@@ -201,8 +349,10 @@ class MainActivity : Activity() {
         }
         if (array.length() == 0) {
             val empty = TextView(this)
-            empty.text = "Nothing yet."
+            empty.text = "Nothing yet. Copy something on either device."
             empty.textSize = 14f
+            empty.setTextColor(muted)
+            empty.setPadding(0, dp(4), 0, dp(4))
             historyBox.addView(empty)
             return
         }
@@ -210,31 +360,50 @@ class MainActivity : Activity() {
         for (i in 0 until array.length()) {
             val entry = array.getJSONObject(i)
             val text = entry.optString("text")
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            val label = TextView(this)
-            label.text = "%s  %s  %s".format(
-                stamp.format(Date(entry.optLong("ts"))),
-                if (entry.optString("dir") == "mac") "from Mac" else "to Mac",
-                text.replace("\n", " ").take(80)
+            val cardRow = LinearLayout(this)
+            cardRow.orientation = LinearLayout.HORIZONTAL
+            cardRow.gravity = Gravity.CENTER_VERTICAL
+            cardRow.background = rounded(card, 14)
+            cardRow.setPadding(dp(14), dp(12), dp(8), dp(12))
+
+            val texts = LinearLayout(this)
+            texts.orientation = LinearLayout.VERTICAL
+            val preview = TextView(this)
+            preview.text = text.replace("\n", " ").take(90)
+            preview.textSize = 15f
+            preview.setTextColor(ink)
+            texts.addView(preview)
+            val meta = TextView(this)
+            meta.text = "%s  ·  %s".format(
+                if (entry.optString("dir") == "mac") "From your Mac" else "Sent to your Mac",
+                stamp.format(Date(entry.optLong("ts")))
             )
-            label.textSize = 14f
-            label.setPadding(0, 12, 0, 12)
-            label.layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            meta.textSize = 12f
+            meta.setTextColor(muted)
+            meta.setPadding(0, dp(3), 0, 0)
+            texts.addView(meta)
+            cardRow.addView(
+                texts,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
-            label.setOnClickListener { copyToClipboard(text) }
-            row.addView(label)
+
             val remove = TextView(this)
-            remove.text = "x"
-            remove.textSize = 18f
-            remove.setPadding(28, 12, 4, 12)
+            remove.text = "✕"
+            remove.textSize = 15f
+            remove.setTextColor(muted)
+            remove.setPadding(dp(14), dp(8), dp(10), dp(8))
             remove.setOnClickListener {
                 removeHistory(i)
                 showHistory()
             }
-            row.addView(remove)
-            historyBox.addView(row)
+            cardRow.addView(remove)
+
+            cardRow.setOnClickListener { copyToClipboard(text) }
+            val wrapper = LinearLayout(this)
+            wrapper.orientation = LinearLayout.VERTICAL
+            wrapper.setPadding(0, 0, 0, dp(8))
+            wrapper.addView(cardRow)
+            historyBox.addView(wrapper)
         }
     }
 
@@ -255,14 +424,14 @@ class MainActivity : Activity() {
     private fun copyToClipboard(text: String) {
         val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         manager.setPrimaryClip(ClipData.newPlainText("clipsync", text))
-        statusView.text = "Copied to the clipboard"
+        statusLine.text = "Copied to your clipboard."
     }
 
     private fun connectNow() {
         val code = Pair.normalize(codeField.text.toString())
         val relay = relayField.text.toString().trim().ifEmpty { ClipSyncService.DEFAULT_RELAY }
         if (code.length < 6) {
-            statusView.text = "Enter the code shown on the Mac"
+            statusLine.text = "Type the eight characters your Mac is showing."
             return
         }
         getSharedPreferences("clipsync", MODE_PRIVATE)
@@ -270,18 +439,18 @@ class MainActivity : Activity() {
             .putString("code", code)
             .putString("relay", relay)
             .apply()
-        statusView.text = "Looking for the code on the relay..."
+        statusLine.text = "Looking for your Mac..."
         Thread({
             val key = Pair.claim(relay, code) { note ->
-                runOnUiThread { statusView.text = note }
+                runOnUiThread { statusLine.text = note }
             }
             runOnUiThread {
                 if (key == null) {
-                    statusView.text = "That code was not found. Check the Mac and try again."
+                    statusLine.text = "That code has expired. Run the pair command on your Mac again."
                 } else {
                     ClipSyncService.saveKey(this, key)
                     ClipSyncService.start(this, "", "", relay)
-                    statusView.text = "Paired. Connecting..."
+                    refresh()
                 }
             }
         }, "clipsync-pair").start()
