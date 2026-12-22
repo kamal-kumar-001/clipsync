@@ -819,11 +819,26 @@ class ClipSyncService : Service() {
         pushStatus()
     }
 
+    /**
+     * Posting the ongoing notification is a real cost on this phone: MIUI runs
+     * its alert coordinator on every post, and the reconnect loop used to post
+     * one every few seconds. Only post when the text actually changes, and
+     * never more than once a minute for an unchanged status.
+     */
+    @Volatile private var lastPostedStatus: String = ""
+    @Volatile private var lastPostedAt: Long = 0
+
     private fun pushStatus() {
+        val text = status
+        val now = SystemClock.elapsedRealtime()
+        if (text == lastPostedStatus && now - lastPostedAt < 60_000) return
         main.post {
+            if (text == lastPostedStatus && SystemClock.elapsedRealtime() - lastPostedAt < 60_000) return@post
             try {
                 getSystemService(NotificationManager::class.java)
                     .notify(NOTIFICATION_ID, buildNotification())
+                lastPostedStatus = text
+                lastPostedAt = SystemClock.elapsedRealtime()
             } catch (e: Exception) {
                 // notification is cosmetic
             }
