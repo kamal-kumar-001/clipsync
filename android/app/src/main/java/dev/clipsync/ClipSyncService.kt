@@ -46,6 +46,8 @@ class ClipSyncService : Service() {
     companion object {
         const val CHANNEL_ID = "clipsync"
         const val NOTIFICATION_ID = 1
+        const val ATTENTION_ID = 2
+        const val ATTENTION_CHANNEL = "clipsync-attention"
         const val ACTION_START = "dev.clipsync.START"
         const val ACTION_FLUSH = "dev.clipsync.FLUSH"
         const val EXTRA_HOST = "host"
@@ -214,6 +216,7 @@ class ClipSyncService : Service() {
         alive = true
         watchNetwork()
         ClipSyncJobService.schedule(this)
+        main.postDelayed({ checkWatcher() }, 12_000)
         clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.addPrimaryClipChangedListener(clipListener)
         createChannel()
@@ -795,6 +798,45 @@ class ClipSyncService : Service() {
             val channel = NotificationChannel(CHANNEL_ID, "ClipSync", NotificationManager.IMPORTANCE_LOW)
             channel.description = "Clipboard sync with the Mac"
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    /**
+     * Android stops rebinding an accessibility service it has recorded as
+     * crashed, and nothing in the app can clear that. What the app can do is
+     * say so, once, with a tap that goes straight to the switch, instead of
+     * looking healthy while every copy goes nowhere.
+     */
+    private fun checkWatcher() {
+        if (!ClipWatch.isEnabled(this) || ClipWatch.connected) {
+            return
+        }
+        try {
+            val open = PendingIntent.getActivity(
+                this, 1, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(this, ATTENTION_CHANNEL)
+            } else {
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setContentTitle("Copy watching is off")
+                .setContentText("Tap to switch it back on, then copies send again.")
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                val channel = NotificationChannel(
+                    ATTENTION_CHANNEL, "Needs attention", NotificationManager.IMPORTANCE_DEFAULT
+                )
+                manager.createNotificationChannel(channel)
+            }
+            manager.notify(ATTENTION_ID, notification)
+        } catch (e: Exception) {
         }
     }
 

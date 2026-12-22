@@ -24,6 +24,9 @@ class ClipWatch : AccessibilityService() {
     companion object {
         private const val WATCHDOG_MS = 30_000L
 
+        /** True while the system has us bound. False after a kill Android counts as a crash. */
+        @Volatile var connected: Boolean = false
+
         private val COPY_WORDS = listOf(
             "copy", "copied", "clipboard", "复制", "复制到剪贴板", "copiar", "copier", "kopieren"
         )
@@ -64,6 +67,7 @@ class ClipWatch : AccessibilityService() {
         // Nothing in here may throw: an exception that escapes this callback
         // kills the process and Android records the watcher as crashed, after
         // which it is not rebound until the app is opened again.
+        connected = true
         try {
             ClipSyncService.note("copy watcher on")
             ClipSyncService.ensureRunning(this)
@@ -75,12 +79,18 @@ class ClipWatch : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        connected = false
         handler.removeCallbacks(watchdog)
         ClipSyncService.note("copy watcher off")
         return super.onUnbind(intent)
     }
 
     override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        connected = false
+        super.onDestroy()
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
